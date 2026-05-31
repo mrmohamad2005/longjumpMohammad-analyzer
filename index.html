@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>تحلیلگر پیشرفته پرش طول</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-converter"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection"></script>
+    <style>
+        body { font-family: Tahoma, sans-serif; background-color: #f4f4f9; padding: 20px; }
+        .container { max-width: 1000px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        .controls { display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 20px; background: #eef2f5; padding: 15px; border-radius: 8px;}
+        .input-group { display: flex; flex-direction: column; }
+        input { padding: 8px; border: 1px solid #ccc; border-radius: 5px; }
+        .video-container { position: relative; display: inline-block; cursor: crosshair; }
+        video { display: block; max-width: 100%; border-radius: 5px; }
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        .results { margin-top: 20px; padding: 15px; background: #2c3e50; color: white; border-radius: 5px; font-weight: bold; font-size: 1.1em;}
+        .status { color: #e74c3c; font-weight: bold; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>تحلیلگر هوشمند پرش طول (با جبران حرکت دوربین)</h2>
+    <div id="status" class="status">در حال بارگذاری مدل هوش مصنوعی... لطفاً صبر کنید.</div>
+    
+    <div class="controls">
+        <div class="input-group">
+            <label>آپلود ویدیو:</label>
+            <input type="file" id="videoUpload" accept="video/*">
+        </div>
+        <div class="input-group">
+            <label>فریم ریت واقعی (FPS):</label>
+            <input type="number" id="fpsInput" value="240">
+        </div>
+        <div class="input-group">
+            <label>ضریب اسلو موشن (x):</label>
+            <input type="number" id="slowMoInput" value="8">
+        </div>
+        <div class="input-group">
+            <label>تبدیل پیکسل به متر:</label>
+            <input type="number" id="pxToMeter" value="0.02" step="0.001">
+        </div>
+    </div>
+    
+    <p style="color: #d35400; font-weight: bold;">آموزش کالیبره: قبل از پخش، روی ویدیو کلیک کن تا محل «تخته پرش» مشخص بشه. این کار خطای چرخش دوربین رو کم می‌کنه.</p>
+
+    <div class="video-container">
+        <video id="video" controls></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div class="results">
+        <p>سرعت لحظه‌ای: <span id="speedOut" style="color: #2ecc71;">0</span> m/s</p>
+        <p>وضعیت تیک‌اف: <span id="takeoffStatus" style="color: #f1c40f;">منتظر پرش...</span></p>
+        <p>زاویه تیک‌اف در لحظه کندن: <span id="angleOut" style="color: #3498db;">-</span> درجه</p>
+    </div>
+</div>
+
+<script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const videoUpload = document.getElementById('videoUpload');
+    const statusDiv = document.getElementById('status');
+    
+    let detector;
+    let poseHistory = [];
+    let isPlaying = false;
+    let anchorPoint = null; // نقطه مرجع (تخته پرش)
+    let takeoffDetected = false;
+
+    // بارگذاری مدل MoveNet
+    async function loadModel() {
+        try {
+            const detectorConfig = { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING };
+            detector = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, detectorConfig);
+            statusDiv.innerText = "مدل آماده است. ویدیو را آپلود کنید و روی تخته پرش کلیک کنید.";
+            statusDiv.style.color = "green";
+        } catch (error) {
+            statusDiv.innerText = "خطا در بارگذاری مدل. حتماً فایل را روی یک وب‌سرور اجرا کنید!";
+        }
+    }
+
+    // تنظیم نقطه مرجع با کلیک روی بوم
+    canvas.addEventListener('mousedown', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        
+        anchorPoint = {
+            x: (e.clientX - rect.left) * scaleX,
+            y: (e.clientY - rect.top) * scaleY
+        };
+        drawStaticElements();
+    });
+
+    videoUpload.addEventListener('change', (event) => {
+        const file = event.target.files[0];
+        if (file) {
+            video.src = URL.createObjectURL(file);
+            resetData();
+        }
+    });
+
+    video.addEventListener('loadeddata', () => {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        drawStaticElements();
+    });
+
+    video.addEventListener('play', () => {
+        isPlaying = true;
+        processFrame();
+    });
+
+    video.addEventListener('pause', () => { isPlaying = false; });
+    video.addEventListener('seeked', () => { resetData(); drawStaticElements(); });
+
+    function resetData() {
+        poseHistory = [];
+        takeoffDetected = false;
+        document.getElementById('takeoffStatus').innerText = "منتظر پرش...";
+        document.getElementById('takeoffStatus').style.color = "#f1c40f";
+        document.getElementById('angleOut').innerText = "-";
+    }
+
+    function drawStaticElements() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (anchorPoint) {
+            ctx.beginPath();
+            ctx.arc(anchorPoint.x, anchorPoint.y, 8, 0, 2 * Math.PI);
+            ctx.fillStyle = 'yellow';
+            ctx.fill();
+            ctx.stroke();
+            ctx.font = "20px Tahoma";
+            ctx.fillText("تخته پرش", anchorPoint.x - 30, anchorPoint.y - 15);
+        }
+    }
+
+    async function processFrame() {
+        if (!isPlaying || !detector) return;
+
+        const poses = await detector.estimatePoses(video);
+        drawStaticElements(); // رسم مجدد نقطه مرجع
+
+        if (poses.length > 0) {
+            const keypoints = poses[0].keypoints;
+            
+            const leftHip = keypoints.find(k => k.name === 'left_hip');
+            const rightHip = keypoints.find(k => k.name === 'right_hip');
+            const leftAnkle = keypoints.find(k => k.name === 'left_ankle');
+            const rightAnkle = keypoints.find(k => k.name === 'right_ankle');
+
+            if (leftHip?.score > 0.4 && rightHip?.score > 0.4) {
+                // مرکز ثقل تقریبی
+                const cogX = (leftHip.x + rightHip.x) / 2;
+                const cogY = (leftHip.y + rightHip.y) / 2;
+                
+                // پیدا کردن پای تکیه‌گاه (پایین‌ترین مچ پا)
+                let lowestAnkle = null;
+                if (leftAnkle?.score > 0.4 && rightAnkle?.score > 0.4) {
+                    lowestAnkle = leftAnkle.y > rightAnkle.y ? leftAnkle : rightAnkle;
+                }
+
+                poseHistory.push({ 
+                    cogX: cogX, cogY: cogY, 
+                    ankleY: lowestAnkle ? lowestAnkle.y : null,
+                    time: video.currentTime 
+                });
+
+                // رسم مرکز ثقل
+                ctx.beginPath();
+                ctx.arc(cogX, cogY, 6, 0, 2 * Math.PI);
+                ctx.fillStyle = 'red';
+                ctx.fill();
+
+                if (anchorPoint) {
+                    // خط اتصال به نقطه مرجع
+                    ctx.beginPath();
+                    ctx.moveTo(anchorPoint.x, anchorPoint.y);
+                    ctx.lineTo(cogX, cogY);
+                    ctx.strokeStyle = 'rgba(255, 255, 0, 0.5)';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+
+                analyzeMovement();
+            }
+        }
+        requestAnimationFrame(processFrame);
+    }
+
+    function analyzeMovement() {
+        if (poseHistory.length < 5) return;
+
+        const current = poseHistory[poseHistory.length - 1];
+        const previous = poseHistory[poseHistory.length - 5];
+
+        const fps = parseFloat(document.getElementById('fpsInput').value);
+        const slowMo = parseFloat(document.getElementById('slowMoInput').value);
+        const pxToMeter = parseFloat(document.getElementById('pxToMeter').value);
+
+        // محاسبه جابجایی نسبت به نقطه لنگر (اگر ثبت شده باشد)
+        let dx, dy;
+        if (anchorPoint) {
+            const currentDistX = Math.abs(current.cogX - anchorPoint.x);
+            const prevDistX = Math.abs(previous.cogX - anchorPoint.x);
+            dx = prevDistX - currentDistX; // نزدیک شدن به تخته
+            dy = current.cogY - previous.cogY;
+        } else {
+            dx = current.cogX - previous.cogX;
+            dy = current.cogY - previous.cogY;
+        }
+
+        const dt = (current.time - previous.time) * slowMo;
+        
+        // محاسبه سرعت
+        if (dt > 0) {
+            const distancePx = Math.sqrt(dx*dx + dy*dy);
+            const speedMs = (distancePx * pxToMeter) / dt;
+            if(speedMs < 12) { // فیلتر کردن نویزهای پرشی مدل
+                document.getElementById('speedOut').innerText = speedMs.toFixed(2);
+            }
+        }
+
+        // منطق تشخیص تیک‌اف (پایین‌ترین نقطه مچ پا و شروع صعود مرکز ثقل)
+        if (!takeoffDetected && current.ankleY && previous.ankleY) {
+            const ankleDeltaY = current.ankleY - previous.ankleY;
+            const cogDeltaY = current.cogY - previous.cogY;
+
+            // اگر مچ پا دیگه پایین نمیره (کنده شده) و مرکز ثقل به شدت بالا میره
+            if (ankleDeltaY < 0 && cogDeltaY < -2) {
+                takeoffDetected = true;
+                document.getElementById('takeoffStatus').innerText = "تیک‌اف انجام شد!";
+                document.getElementById('takeoffStatus').style.color = "#2ecc71";
+                
+                // محاسبه زاویه فقط در لحظه تیک‌اف
+                const absDx = Math.abs(dx) > 0.1 ? Math.abs(dx) : 0.1;
+                const angleRad = Math.atan2(Math.abs(cogDeltaY), absDx);
+                const angleDeg = angleRad * (180 / Math.PI);
+                document.getElementById('angleOut').innerText = angleDeg.toFixed(1);
+            }
+        }
+    }
+
+    loadModel();
+</script>
+
+</body>
+</html>
