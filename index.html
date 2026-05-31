@@ -1,62 +1,144 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>تحلیلگر پیشرفته پرش طول</title>
+    <title>ProJump Biomechanics Analyzer</title>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-converter"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection"></script>
     <style>
-        body { font-family: Tahoma, sans-serif; background-color: #f4f4f9; padding: 20px; }
-        .container { max-width: 1000px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
-        .controls { display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 20px; background: #eef2f5; padding: 15px; border-radius: 8px;}
-        .input-group { display: flex; flex-direction: column; }
-        input { padding: 8px; border: 1px solid #ccc; border-radius: 5px; }
-        .video-container { position: relative; display: inline-block; cursor: crosshair; }
-        video { display: block; max-width: 100%; border-radius: 5px; }
-        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-        .results { margin-top: 20px; padding: 15px; background: #2c3e50; color: white; border-radius: 5px; font-weight: bold; font-size: 1.1em;}
-        .status { color: #e74c3c; font-weight: bold; margin-bottom: 10px; }
+        :root {
+            --primary: #00e676;
+            --bg-dark: #121212;
+            --panel-bg: #1e1e1e;
+            --text-main: #ffffff;
+            --text-muted: #aaaaaa;
+            --accent: #ff1744;
+        }
+        body { 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+            background-color: var(--bg-dark); 
+            color: var(--text-main);
+            margin: 0; padding: 20px;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        .header { text-align: center; margin-bottom: 20px; }
+        .header h1 { margin: 0; color: var(--primary); letter-spacing: 1px; }
+        .header p { margin: 5px 0 0; color: var(--text-muted); font-size: 0.9em; }
+        
+        .main-container {
+            display: flex; flex-wrap: wrap; gap: 20px; width: 100%; max-width: 1200px; justify-content: center;
+        }
+        
+        .sidebar {
+            flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 15px;
+        }
+        
+        .panel {
+            background: var(--panel-bg); padding: 20px; border-radius: 12px;
+            box-shadow: 0 8px 16px rgba(0,0,0,0.5); border: 1px solid #333;
+        }
+        
+        .input-group { margin-bottom: 15px; }
+        .input-group label { display: block; margin-bottom: 5px; font-size: 0.9em; color: var(--text-muted); }
+        .input-group input { 
+            width: 100%; box-sizing: border-box; padding: 10px; border-radius: 6px; 
+            border: 1px solid #444; background: #2a2a2a; color: white;
+        }
+        
+        .btn {
+            display: block; width: 100%; padding: 12px; border: none; border-radius: 6px;
+            background: var(--primary); color: #000; font-weight: bold; cursor: pointer;
+            transition: all 0.3s; text-align: center; text-transform: uppercase; letter-spacing: 1px;
+        }
+        .btn:hover { background: #00c853; transform: translateY(-2px); }
+        .btn-outline { background: transparent; border: 2px solid var(--primary); color: var(--primary); margin-top: 10px;}
+        .btn-outline:hover { background: rgba(0, 230, 118, 0.1); }
+        .btn-active { background: var(--accent); border-color: var(--accent); color: white;}
+        
+        .video-wrapper {
+            flex: 2; min-width: 600px; position: relative; background: #000; 
+            border-radius: 12px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,0.8);
+            display: flex; align-items: center; justify-content: center; border: 1px solid #333;
+        }
+        video { width: 100%; height: auto; display: block; }
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        .results-grid {
+            display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-top: 15px;
+        }
+        .result-box {
+            background: #2a2a2a; padding: 15px; border-radius: 8px; text-align: center;
+        }
+        .result-box span { display: block; font-size: 1.8em; font-weight: bold; margin-top: 5px; }
+        #speedOut { color: var(--primary); }
+        #angleOut { color: var(--accent); }
+        
+        #status { text-align: center; font-weight: bold; padding: 10px; margin-bottom: 20px; border-radius: 6px; }
+        .status-loading { background: #ff9800; color: #000; }
+        .status-ready { background: #4caf50; color: #fff; }
+        .status-error { background: #f44336; color: #fff; }
     </style>
 </head>
 <body>
 
-<div class="container">
-    <h2>تحلیلگر هوشمند پرش طول (با جبران حرکت دوربین)</h2>
-    <div id="status" class="status">در حال بارگذاری مدل هوش مصنوعی... لطفاً صبر کنید.</div>
-    
-    <div class="controls">
-        <div class="input-group">
-            <label>آپلود ویدیو:</label>
-            <input type="file" id="videoUpload" accept="video/*">
+<div class="header">
+    <h1>PROJUMP ANALYZER</h1>
+    <p>AI-Powered Biomechanics & Takeoff Kinematics</p>
+</div>
+
+<div id="status" class="status-loading">Initializing AI Engine... Please wait.</div>
+
+<div class="main-container">
+    <div class="sidebar">
+        <div class="panel">
+            <h3>Video Settings</h3>
+            <div class="input-group">
+                <label>Upload Jump Video (MP4)</label>
+                <input type="file" id="videoUpload" accept="video/*">
+            </div>
+            <div class="input-group">
+                <label>Recording Framerate (FPS)</label>
+                <input type="number" id="fpsInput" value="240">
+            </div>
+            <div class="input-group">
+                <label>Slow-Mo Factor (e.g., 8 for 1/8 speed)</label>
+                <input type="number" id="slowMoInput" value="8">
+            </div>
+            <div class="input-group">
+                <label>Pixel to Meter Ratio (Estimate)</label>
+                <input type="number" id="pxToMeter" value="0.02" step="0.001">
+            </div>
+            
+            <button id="calibrateBtn" class="btn btn-outline">🎯 Set Takeoff Board</button>
+            <p style="font-size: 0.8em; color: var(--text-muted); margin-top: 5px; text-align: center;">
+                Click above, then click on the video to set the board.
+            </p>
         </div>
-        <div class="input-group">
-            <label>فریم ریت واقعی (FPS):</label>
-            <input type="number" id="fpsInput" value="240">
-        </div>
-        <div class="input-group">
-            <label>ضریب اسلو موشن (x):</label>
-            <input type="number" id="slowMoInput" value="8">
-        </div>
-        <div class="input-group">
-            <label>تبدیل پیکسل به متر:</label>
-            <input type="number" id="pxToMeter" value="0.02" step="0.001">
+
+        <div class="panel">
+            <h3>Live Telemetry</h3>
+            <div style="text-align: center; margin-bottom: 10px; font-weight: bold; color: #ffeb3b;" id="takeoffStatus">
+                Awaiting Jump...
+            </div>
+            <div class="results-grid">
+                <div class="result-box">
+                    <label style="color: var(--text-muted); font-size: 0.9em;">Instant Speed</label>
+                    <span id="speedOut">0.00 <small style="font-size: 0.5em; color: #fff;">m/s</small></span>
+                </div>
+                <div class="result-box">
+                    <label style="color: var(--text-muted); font-size: 0.9em;">Takeoff Angle</label>
+                    <span id="angleOut">- <small style="font-size: 0.5em; color: #fff;">deg</small></span>
+                </div>
+            </div>
         </div>
     </div>
-    
-    <p style="color: #d35400; font-weight: bold;">آموزش کالیبره: قبل از پخش، روی ویدیو کلیک کن تا محل «تخته پرش» مشخص بشه. این کار خطای چرخش دوربین رو کم می‌کنه.</p>
 
-    <div class="video-container">
+    <div class="video-wrapper">
         <video id="video" controls></video>
-        <canvas id="canvas"></canvas>
-    </div>
-
-    <div class="results">
-        <p>سرعت لحظه‌ای: <span id="speedOut" style="color: #2ecc71;">0</span> m/s</p>
-        <p>وضعیت تیک‌اف: <span id="takeoffStatus" style="color: #f1c40f;">منتظر پرش...</span></p>
-        <p>زاویه تیک‌اف در لحظه کندن: <span id="angleOut" style="color: #3498db;">-</span> درجه</p>
+        <canvas id="canvas"></canvas> 
     </div>
 </div>
 
@@ -66,27 +148,52 @@
     const ctx = canvas.getContext('2d');
     const videoUpload = document.getElementById('videoUpload');
     const statusDiv = document.getElementById('status');
+    const calibrateBtn = document.getElementById('calibrateBtn');
     
     let detector;
     let poseHistory = [];
     let isPlaying = false;
-    let anchorPoint = null; // نقطه مرجع (تخته پرش)
+    let anchorPoint = null; 
     let takeoffDetected = false;
+    let isCalibrating = false;
 
-    // بارگذاری مدل MoveNet
     async function loadModel() {
         try {
+            await tf.ready();
             const detectorConfig = { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING };
             detector = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet, detectorConfig);
-            statusDiv.innerText = "مدل آماده است. ویدیو را آپلود کنید و روی تخته پرش کلیک کنید.";
-            statusDiv.style.color = "green";
+            statusDiv.innerText = "System Ready. Upload video and set the takeoff board.";
+            statusDiv.className = "status-ready";
         } catch (error) {
-            statusDiv.innerText = "خطا در بارگذاری مدل. حتماً فایل را روی یک وب‌سرور اجرا کنید!";
+            statusDiv.innerText = "Engine Error: " + error.message;
+            statusDiv.className = "status-error";
+            console.error(error);
         }
     }
 
-    // تنظیم نقطه مرجع با کلیک روی بوم
+    // منطق جدید دکمه کالیبره
+    calibrateBtn.addEventListener('click', () => {
+        isCalibrating = !isCalibrating;
+        if (isCalibrating) {
+            calibrateBtn.innerText = "🛑 Click on video to set board...";
+            calibrateBtn.classList.add('btn-active');
+            canvas.style.pointerEvents = 'auto'; // اجازه کلیک روی بوم
+            canvas.style.cursor = 'crosshair';
+        } else {
+            cancelCalibration();
+        }
+    });
+
+    function cancelCalibration() {
+        isCalibrating = false;
+        calibrateBtn.innerText = "🎯 Set Takeoff Board";
+        calibrateBtn.classList.remove('btn-active');
+        canvas.style.pointerEvents = 'none'; // غیرفعال کردن بوم برای کار کردن ویدیو
+    }
+
     canvas.addEventListener('mousedown', (e) => {
+        if (!isCalibrating) return;
+        
         const rect = canvas.getBoundingClientRect();
         const scaleX = canvas.width / rect.width;
         const scaleY = canvas.height / rect.height;
@@ -95,7 +202,9 @@
             x: (e.clientX - rect.left) * scaleX,
             y: (e.clientY - rect.top) * scaleY
         };
+        
         drawStaticElements();
+        cancelCalibration(); // خروج خودکار از حالت کالیبره بعد از کلیک
     });
 
     videoUpload.addEventListener('change', (event) => {
@@ -112,32 +221,32 @@
         drawStaticElements();
     });
 
-    video.addEventListener('play', () => {
-        isPlaying = true;
-        processFrame();
-    });
-
+    video.addEventListener('play', () => { isPlaying = true; processFrame(); });
     video.addEventListener('pause', () => { isPlaying = false; });
     video.addEventListener('seeked', () => { resetData(); drawStaticElements(); });
 
     function resetData() {
         poseHistory = [];
         takeoffDetected = false;
-        document.getElementById('takeoffStatus').innerText = "منتظر پرش...";
-        document.getElementById('takeoffStatus').style.color = "#f1c40f";
-        document.getElementById('angleOut').innerText = "-";
+        document.getElementById('takeoffStatus').innerText = "Awaiting Jump...";
+        document.getElementById('takeoffStatus').style.color = "#ffeb3b";
+        document.getElementById('angleOut').innerHTML = "- <small style='font-size: 0.5em; color: #fff;'>deg</small>";
     }
 
     function drawStaticElements() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         if (anchorPoint) {
             ctx.beginPath();
-            ctx.arc(anchorPoint.x, anchorPoint.y, 8, 0, 2 * Math.PI);
-            ctx.fillStyle = 'yellow';
+            ctx.arc(anchorPoint.x, anchorPoint.y, 6, 0, 2 * Math.PI);
+            ctx.fillStyle = '#ff1744';
             ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
             ctx.stroke();
-            ctx.font = "20px Tahoma";
-            ctx.fillText("تخته پرش", anchorPoint.x - 30, anchorPoint.y - 15);
+            
+            ctx.font = "bold 16px Arial";
+            ctx.fillStyle = "#ffffff";
+            ctx.fillText("BOARD", anchorPoint.x - 30, anchorPoint.y - 15);
         }
     }
 
@@ -145,22 +254,19 @@
         if (!isPlaying || !detector) return;
 
         const poses = await detector.estimatePoses(video);
-        drawStaticElements(); // رسم مجدد نقطه مرجع
+        drawStaticElements(); 
 
         if (poses.length > 0) {
             const keypoints = poses[0].keypoints;
-            
             const leftHip = keypoints.find(k => k.name === 'left_hip');
             const rightHip = keypoints.find(k => k.name === 'right_hip');
             const leftAnkle = keypoints.find(k => k.name === 'left_ankle');
             const rightAnkle = keypoints.find(k => k.name === 'right_ankle');
 
             if (leftHip?.score > 0.4 && rightHip?.score > 0.4) {
-                // مرکز ثقل تقریبی
                 const cogX = (leftHip.x + rightHip.x) / 2;
                 const cogY = (leftHip.y + rightHip.y) / 2;
                 
-                // پیدا کردن پای تکیه‌گاه (پایین‌ترین مچ پا)
                 let lowestAnkle = null;
                 if (leftAnkle?.score > 0.4 && rightAnkle?.score > 0.4) {
                     lowestAnkle = leftAnkle.y > rightAnkle.y ? leftAnkle : rightAnkle;
@@ -172,19 +278,17 @@
                     time: video.currentTime 
                 });
 
-                // رسم مرکز ثقل
                 ctx.beginPath();
-                ctx.arc(cogX, cogY, 6, 0, 2 * Math.PI);
-                ctx.fillStyle = 'red';
+                ctx.arc(cogX, cogY, 5, 0, 2 * Math.PI);
+                ctx.fillStyle = '#00e676';
                 ctx.fill();
 
                 if (anchorPoint) {
-                    // خط اتصال به نقطه مرجع
                     ctx.beginPath();
                     ctx.moveTo(anchorPoint.x, anchorPoint.y);
                     ctx.lineTo(cogX, cogY);
-                    ctx.strokeStyle = 'rgba(255, 255, 0, 0.5)';
-                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = 'rgba(0, 230, 118, 0.3)';
+                    ctx.lineWidth = 1;
                     ctx.stroke();
                 }
 
@@ -204,12 +308,11 @@
         const slowMo = parseFloat(document.getElementById('slowMoInput').value);
         const pxToMeter = parseFloat(document.getElementById('pxToMeter').value);
 
-        // محاسبه جابجایی نسبت به نقطه لنگر (اگر ثبت شده باشد)
         let dx, dy;
         if (anchorPoint) {
             const currentDistX = Math.abs(current.cogX - anchorPoint.x);
             const prevDistX = Math.abs(previous.cogX - anchorPoint.x);
-            dx = prevDistX - currentDistX; // نزدیک شدن به تخته
+            dx = prevDistX - currentDistX; 
             dy = current.cogY - previous.cogY;
         } else {
             dx = current.cogX - previous.cogX;
@@ -218,31 +321,27 @@
 
         const dt = (current.time - previous.time) * slowMo;
         
-        // محاسبه سرعت
         if (dt > 0) {
             const distancePx = Math.sqrt(dx*dx + dy*dy);
             const speedMs = (distancePx * pxToMeter) / dt;
-            if(speedMs < 12) { // فیلتر کردن نویزهای پرشی مدل
-                document.getElementById('speedOut').innerText = speedMs.toFixed(2);
+            if(speedMs < 12) { 
+                document.getElementById('speedOut').innerHTML = speedMs.toFixed(2) + " <small style='font-size: 0.5em; color: #fff;'>m/s</small>";
             }
         }
 
-        // منطق تشخیص تیک‌اف (پایین‌ترین نقطه مچ پا و شروع صعود مرکز ثقل)
         if (!takeoffDetected && current.ankleY && previous.ankleY) {
             const ankleDeltaY = current.ankleY - previous.ankleY;
             const cogDeltaY = current.cogY - previous.cogY;
 
-            // اگر مچ پا دیگه پایین نمیره (کنده شده) و مرکز ثقل به شدت بالا میره
             if (ankleDeltaY < 0 && cogDeltaY < -2) {
                 takeoffDetected = true;
-                document.getElementById('takeoffStatus').innerText = "تیک‌اف انجام شد!";
-                document.getElementById('takeoffStatus').style.color = "#2ecc71";
+                document.getElementById('takeoffStatus').innerText = "TAKEOFF DETECTED!";
+                document.getElementById('takeoffStatus').style.color = "#00e676";
                 
-                // محاسبه زاویه فقط در لحظه تیک‌اف
                 const absDx = Math.abs(dx) > 0.1 ? Math.abs(dx) : 0.1;
                 const angleRad = Math.atan2(Math.abs(cogDeltaY), absDx);
                 const angleDeg = angleRad * (180 / Math.PI);
-                document.getElementById('angleOut').innerText = angleDeg.toFixed(1);
+                document.getElementById('angleOut').innerHTML = angleDeg.toFixed(1) + " <small style='font-size: 0.5em; color: #fff;'>deg</small>";
             }
         }
     }
